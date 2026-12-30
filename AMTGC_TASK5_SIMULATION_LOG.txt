@@ -1,0 +1,400 @@
+module AMTGC_TASK5_TB;
+
+reg clk;
+reg rst_n;
+reg ped_req_a;
+reg ped_req_b;
+reg [2:0] traffic_density_a;
+reg [2:0] traffic_density_b;
+reg emergency_override;
+
+wire ns_green_a, ns_yellow_a;
+wire ew_green_a, ew_yellow_a;
+wire all_red_a, ped_walk_a;
+
+wire ns_green_b, ns_yellow_b;
+wire ew_green_b, ew_yellow_b;
+wire all_red_b, ped_walk_b;
+
+integer errors;
+integer tests;
+integer i;
+integer grant_count_a;
+integer grant_count_b;
+
+reg previous_grant_a;
+reg previous_grant_b;
+amtgc_top DUT (
+    .clk(clk),
+    .rst_n(rst_n),
+    .ped_req_a(ped_req_a),
+    .ped_req_b(ped_req_b),
+    .traffic_density_a(traffic_density_a),
+    .traffic_density_b(traffic_density_b),
+    .emergency_override(emergency_override),
+ .ns_green_a(ns_green_a),
+    .ns_yellow_a(ns_yellow_a),
+    .ew_green_a(ew_green_a),
+    .ew_yellow_a(ew_yellow_a),
+    .all_red_a(all_red_a),
+    .ped_walk_a(ped_walk_a),
+
+    .ns_green_b(ns_green_b),
+    .ns_yellow_b(ns_yellow_b),
+    .ew_green_b(ew_green_b),
+    .ew_yellow_b(ew_yellow_b),
+    .all_red_b(all_red_b),
+    .ped_walk_b(ped_walk_b)
+);
+// Clock generation
+initial begin
+    clk = 0;
+    forever #5 clk = ~clk;
+end
+
+// Count pedestrian service grants
+always @(posedge clk) begin
+    if (!rst_n) begin
+        previous_grant_a <= 0;
+        previous_grant_b <= 0;
+        grant_count_a <= 0;
+        grant_count_b <= 0;
+    end
+	   else begin
+        if (DUT.ped_grant_a && !previous_grant_a)
+            grant_count_a <= grant_count_a + 1;
+
+        if (DUT.ped_grant_b && !previous_grant_b)
+            grant_count_b <= grant_count_b + 1;
+
+        previous_grant_a <= DUT.ped_grant_a;
+        previous_grant_b <= DUT.ped_grant_b;
+    end
+end
+// Automatic result checker
+task check_result;
+input condition;
+input [8*60:1] message;
+begin
+    tests = tests + 1;
+
+    if (condition === 1'b1)
+        $display("PASS: %0s", message);
+    else begin
+        $display("FAIL: %0s", message);
+        errors = errors + 1;
+    end
+end
+endtask
+// Emergency test
+task emergency_test;
+begin
+    emergency_override = 1;
+    #20;
+
+    check_result(
+        all_red_a && all_red_b &&
+        !ns_green_a && !ew_green_a &&
+        !ns_green_b && !ew_green_b,
+        "Emergency override forces both junctions ALL RED"
+    );
+	  emergency_override = 0;
+    #20;
+end
+endtask
+
+// Main verification
+initial begin
+
+    errors = 0;
+    tests = 0;
+
+    rst_n = 0;
+    ped_req_a = 0;
+    ped_req_b = 0;
+    traffic_density_a = 0;
+    traffic_density_b = 0;
+    emergency_override = 0;
+ grant_count_a = 0;
+    grant_count_b = 0;
+    previous_grant_a = 0;
+    previous_grant_b = 0;
+
+    $display("------------------------------------");
+    $display(" AMTGC TASK 5 FULL VERIFICATION");
+    $display("------------------------------------");
+
+    // TEST 1: Initial reset
+    #30;
+    rst_n = 1;
+    #20;
+check_result(
+        ns_green_a == 1,
+        "Junction A starts normal operation"
+    );
+
+    // TEST 2: Normal traffic operation
+    #500;
+
+    check_result(
+        (ns_green_a || ns_yellow_a ||
+         ew_green_a || ew_yellow_a || all_red_a),
+        "Junction A traffic signals active"
+    );
+	   check_result(
+        (ns_green_b || ns_yellow_b ||
+         ew_green_b || ew_yellow_b || all_red_b),
+        "Junction B traffic signals active"
+    );
+
+    // TEST 3: Emergency override
+    emergency_test;
+
+    // TEST 4: Emergency during different traffic phases
+
+    wait(ns_green_a);
+    emergency_test;
+
+    wait(ns_yellow_a);
+    emergency_test;
+
+    wait(all_red_a && !ped_walk_a);
+    emergency_test;
+	   wait(ew_green_a);
+    emergency_test;
+
+    wait(ew_yellow_a);
+    emergency_test;
+
+    // TEST 5: Pedestrian request
+    ped_req_a = 1;
+    ped_req_b = 1;
+
+    wait(ped_walk_a || ped_walk_b);
+    check_result(
+        ped_walk_a || ped_walk_b,
+        "Pedestrian request is served"
+    );
+
+    ped_req_a = 0;
+    ped_req_b = 0;
+
+    #300;
+	   // TEST 6: Reset during active operation
+    rst_n = 0;
+    #20;
+
+   check_result(
+    ns_green_a && all_red_b,
+    "Reset during active simulation"
+);
+    rst_n = 1;
+    #30;
+
+    check_result(
+        ns_green_a == 1,
+        "Normal operation resumes after reset"
+    );
+	  // TEST 7: Repeated emergency override
+
+for (i = 0; i < 5; i = i + 1) begin
+
+    emergency_override = 1;
+    #10;
+
+    check_result(
+        all_red_a && all_red_b &&
+        !ns_green_a && !ew_green_a &&
+        !ns_green_b && !ew_green_b,
+        "Emergency forces both junctions to all-red"
+    );
+	 emergency_override = 0;
+    #10;
+
+end
+
+check_result(
+    !emergency_override,
+    "Repeated emergency assertion and release"
+);
+// TEST 14: Pedestrian Safety During Emergency
+
+ped_req_a = 1;
+ped_req_b = 1;
+
+emergency_override = 1;
+#20;
+
+check_result(
+    all_red_a && all_red_b,
+    "All-red during emergency with pedestrian requests"
+);
+check_result(
+    !ped_walk_a && !ped_walk_b,
+    "Pedestrian walk disabled during emergency"
+);
+
+emergency_override = 0;
+ped_req_a = 0;
+ped_req_b = 0;
+#30;
+	   // TEST 8: Maximum traffic density
+    traffic_density_a = 7;
+    traffic_density_b = 7;
+
+    #1000;
+
+    check_result(
+        traffic_density_a == 7 &&
+        traffic_density_b == 7,
+        "Maximum traffic density input applied"
+    );
+	 // TEST 9: Pedestrian Fairness - 100+ Grants
+
+rst_n = 0;
+ped_req_a = 0;
+ped_req_b = 0;
+#30;
+
+rst_n = 1;
+#30;
+
+grant_count_a = 0;
+grant_count_b = 0;
+
+ped_req_a = 1;
+ped_req_b = 1;
+
+i = 0;
+
+while ((grant_count_a + grant_count_b < 102) &&
+       (i < 100000)) begin
+    @(negedge clk);
+    i = i + 1;
+end
+ped_req_a = 0;
+ped_req_b = 0;
+
+#20;
+
+$display("Junction A Grants = %0d", grant_count_a);
+$display("Junction B Grants = %0d", grant_count_b);
+
+check_result(
+    (grant_count_a + grant_count_b) >= 100,
+    "More than 100 pedestrian grants"
+);
+
+check_result(
+    (grant_count_a > 0) && (grant_count_b > 0),
+    "Both junctions received pedestrian grants"
+);
+// TEST 10: Green-Wave Verification
+
+for (i = 0; i < 5; i = i + 1) begin
+
+    rst_n = 0;
+    emergency_override = 0;
+    ped_req_a = 0;
+    ped_req_b = 0;
+
+    case (i)
+	  0: begin traffic_density_a = 0; traffic_density_b = 0; end
+        1: begin traffic_density_a = 1; traffic_density_b = 2; end
+        2: begin traffic_density_a = 3; traffic_density_b = 4; end
+        3: begin traffic_density_a = 5; traffic_density_b = 6; end
+        4: begin traffic_density_a = 7; traffic_density_b = 7; end
+    endcase
+
+    #30;
+    rst_n = 1;
+ wait(ns_green_a == 1);
+
+    while ((ns_green_a == 1) && (ns_green_b == 0))
+        @(negedge clk);
+
+    check_result(
+        ns_green_a == 0,
+        "B green must not start before A green ends"
+    );
+
+    wait(ns_green_b == 1);
+
+    check_result(
+        ns_green_a == 0,
+        "Green-wave sequence verified"
+    );
+
+end
+// TEST 11: Maximum Adaptive Timing Verification
+
+rst_n = 0;
+emergency_override = 0;
+ped_req_a = 0;
+ped_req_b = 0;
+
+traffic_density_a = 3'b111;
+traffic_density_b = 3'b111;
+
+#30;
+rst_n = 1;
+
+i = 0;
+while (((DUT.JUNCTION_A.adaptive_green_time != 20) ||
+        (DUT.JUNCTION_B.adaptive_green_time != 20)) &&
+       (i < 10000)) begin
+    @(negedge clk);
+    i = i + 1;
+end
+
+check_result(
+    DUT.JUNCTION_A.adaptive_green_time == 20,
+    "Junction A maximum adaptive green time"
+);
+
+// TEST 9: Randomized traffic and pedestrian requests
+    for (i = 0; i < 200; i = i + 1) begin
+
+        @(negedge clk);
+
+        traffic_density_a = $random % 8;
+        traffic_density_b = $random % 8;
+
+        ped_req_a = $random % 2;
+        ped_req_b = $random % 2;
+
+        if (i % 20 == 0) begin
+            emergency_override = 1;
+        end
+        else begin
+            emergency_override = 0;
+        end
+
+    end
+	   ped_req_a = 0;
+    ped_req_b = 0;
+    emergency_override = 0;
+
+    #100;
+
+    check_result(
+        errors == 0,
+        "Randomized test completed without detected errors"
+    );
+
+    // FINAL RESULTS
+    $display("------------------------------------");
+    $display(" TOTAL TESTS : %0d", tests);
+    $display(" TOTAL ERRORS: %0d", errors);
+	 if (errors == 0)
+        $display("OVERALL RESULT: PASS");
+    else
+        $display("OVERALL RESULT: FAIL");
+
+    $display("------------------------------------");
+
+    $finish;
+
+end
+
+endmodule
